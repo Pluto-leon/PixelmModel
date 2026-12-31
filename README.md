@@ -143,3 +143,15 @@ python app.py --checkpoint checkpoints/unet_64_fast/ema_weights.safetensors
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+---
+
+## 資料來源與授權說明
+
+本倉庫僅包含專案程式碼、設定檔與實驗文件，**未包含訓練資料集、預訓練模型權重或自行訓練產生的權重檔**。相關第三方資源之來源與授權如下：
+
+- **訓練資料集（`Chan-Y/pixelart-308k`）**：採用 **CC BY 4.0** 授權（依規範需保留來源署名；該資料集為合成資料，實際應用亦須留意資料集頁面所述之上游生成模型條款）。
+- **文字編碼器（`openai/clip-vit-base-patch32`）**：採用 **MIT License**，僅於執行訓練／推論時由使用者端從 Hugging Face 載入。
+- **內建調色盤預設（`src/pixel_flow/palette.py`）**：收錄 `pico8`（PICO-8）、`gameboy`（Game Boy）與 `endesga32`（ENDESGA-32）等常見公開調色盤色碼供量化對齊測試使用。
+- **本專案程式碼**：目前根目錄尚未附加 `LICENSE` 檔（依預設保留相關權利）；若後續希望開放他人依開源條款使用或修改，可於倉庫根目錄補上 `MIT` 等開源授權檔。
+
