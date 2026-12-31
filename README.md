@@ -1,10 +1,41 @@
-# Pixel-Flow (`64×64` Text-to-Pixel-Art)
+# Pixel-Flow（64×64 從零訓練像素畫生成實驗）
 
-從零訓練的 **`64×64` RGB 像素畫文字生圖模型**，專為 **RTX 3060 12GB + 32GB RAM** 消費級本機環境設計。
+一個在單張消費級 GPU（RTX 3060 12GB + 32GB RAM）上，從零實作與嘗試訓練 **`64×64` RGB 文字生像素圖（Text-to-Pixel-Art）** 的個人學習與實驗專案。
 
-- **不使用 VAE**：直接在 `64×64×3` 像素空間進行 **Rectified Flow（Flow Matching）**，保留 1px 銳利邊界。
-- **視覺模型從頭訓練 + 凍結文字理解**：自建 **Pixel-Space Conv UNet + Token Cross-Attention** 從零隨機權重訓練（提供 `base_channels = 96` 完整版與 `base_channels = 64` / `32.75M` 輕量快速版），搭配凍結的 `openai/clip-vit-base-patch32`（Text Tower）解析英文提示詞。
-- **網格對齊清洗**：將 Hugging Face `Chan-Y/pixelart-308k`（256×256）以 **區塊 L1 Medoid** 降採樣至 64×64，避免傳統雙線性縮圖產生的抗鋸齒糊邊。
+> **實測狀態說明（先看這裡）**
+> - **程式管線可正常運作**：資料下載與網格清洗、二進位分片、Pixel-Space UNet 訓練、斷點續訓、Stage-2 微調、CLI / Gradio 推論與單元測試皆已實作並跑通。
+> - **目前模型生成結果尚不實用**：本倉庫未附帶預訓練權重；實際以輕量設定（`configs/train_64_fast.toml`，約 `32.75M` 參數）在 `Chan-Y/pixelart-308k` 跑完 80,000 步主訓練與 15,000 步邊緣微調後，**生出來的圖依然明顯偏糊、結構常常歪斜，且對提示詞的還原度不高**。
+> - 若你需要的是「能穩定生出好看像素圖的工具」，建議直接使用現成預訓練大模型搭配 Pixel Art LoRA；本專案目前主要作為從零實作 Rectified Flow 的程式與實驗檢討紀錄。
+
+---
+
+## 實驗設計與實作架構
+
+- **直接在像素空間建模（不使用 VAE）**：直接在 `64×64×3` 像素空間進行 **Rectified Flow（Flow Matching）**。當初設計動機是想避開潛空間編解碼造成的模糊，但實測顯示小模型在像素空間直接回歸仍會產生明顯的平均化糊邊。
+- **視覺模型從頭訓練 + 凍結文字理解**：自建 **Pixel-Space Conv UNet + Token Cross-Attention** 從隨機權重訓練（提供 `base_channels = 96` 預設版與 `base_channels = 64` / `32.75M` 輕量版），搭配凍結的 `openai/clip-vit-base-patch32`（Text Tower）解析英文提示詞。
+- **網格對齊清洗**：將 Hugging Face `Chan-Y/pixelart-308k`（`256×256`）以區塊 L1 **Medoid** 降採樣至 `64×64`，減少前處理階段因雙線性縮圖先混入的抗鋸齒半透明邊界（僅能維持輸入資料整潔，無法保證模型學會清晰輸出）。
+
+---
+
+## 實驗紀錄與失敗檢討（RTX 3060 12GB 實測）
+
+### 1. 實際執行配置
+- **Stage-1 主訓練（`configs/train_64_fast.toml`）**：使用輕量版架構（`base_channels = 64, num_heads = 4`，約 `32.75M` 參數），以 `batch_size = 32` 訓練 `80,000` 步（約瀏覽資料集 `8.3` 遍）。
+- **Stage-2 銳化微調（`configs/finetune_64_sharp.toml`）**：從 `step_0080000.pt` 初始化，啟用時間門控 Edge L1 損失（`edge_loss_weight = 0.5`、`logit_normal_mean = 0.5`），以等效 `batch_size = 64` 再訓練 `15,000` 步（約 `3.1` 遍）。
+
+### 2. 實測結果
+- 訓練與驗證 Loss 可正常下降，整套資料讀取、EMA、存檔與採樣鏈路運作正常。
+- **主觀生圖品質未達可用水準**：模型僅能學到大致色調與模糊輪廓；面對具體物件與場景描述時，成圖仍容易發糊、細節崩壞，且文字提示詞對齊不穩定。
+
+### 3. 原因檢討
+1. **資料集難度遠超過小模型容量**：`Chan-Y/pixelart-308k` 內含大量多角色、互動動作與複雜背景描述（例如多物件場景），`32.75M` 參數與 ~`11.4` 遍的總訓練量不足以讓模型從純雜訊學會語意與空間結構的對應。
+2. **提示詞句型高度單一**：該資料集描述詞普遍固定為 `"<subject/action> on <color> background, pixel art"`。從頭訓練的小模型對此句型有強依賴，不使用該結構更容易失準；但即使套用原句型，畫質與結構依然受限。
+3. **像素空間平均化與微調侷限**：容量與訓練量不足時，直接回歸像素空間速度場容易把高頻邊界平均成霧狀；Stage-2 的邊緣 L1 懲罰也無法修補本就沒有成形的物體結構。
+
+### 4. 後續若要繼續改進的方向（尚未實作）
+- **改用單一物件的純遊戲圖示資料集**：例如原圖即為低解析度的 `32×32` 遊戲 Sprite 資料集，問題單純許多，在消費級 GPU 上從零訓練較有機會得到硬邊、對題的成品。
+- **放大模型與拉長訓練量**：改用完整版 `configs/train_64_unet.toml`（`base_channels = 96, num_heads = 8`）或全圖層注意力架構（如 DiT），並將訓練量提高至 `20+` 遍以上。
+- **改走實用路線**：若目的只是產出可用的像素畫，直接以預訓練擴散大模型（如 SD1.5 / SDXL）外掛 Pixel Art LoRA 會實際得多。
 
 ---
 
@@ -12,12 +43,12 @@
 
 ```text
 pixel/
-├── DESIGN.md                  # 完整架構設計與 VRAM 預算文件
+├── DESIGN.md                  # 初期架構設計與 VRAM 預算筆記
 ├── configs/
 │   ├── smoke_test.toml        # 幾分鐘快速驗證管線（Smoke Test）設定
-│   ├── train_64_unet.toml     # 完整版（base_channels = 96）正式訓練設定
-│   ├── train_64_fast.toml     # 輕量快速版（base_channels = 64, 32.75M）訓練設定
-│   └── finetune_64_sharp.toml # Stage-2 時間門控邊緣 L1 銳化微調設定
+│   ├── train_64_unet.toml     # 較大模型版（base_channels = 96）訓練設定
+│   ├── train_64_fast.toml     # 實測使用的輕量版（base_channels = 64, 32.75M）設定
+│   └── finetune_64_sharp.toml # Stage-2 時間門控邊緣 L1 微調設定
 ├── src/pixel_flow/
 │   ├── config.py              # TOML 設定讀取與驗證
 │   ├── downscale.py           # 256×256 → 64×64 網格對齊降採樣（medoid / center / nearest / box）
@@ -38,11 +69,11 @@ pixel/
 
 ---
 
-## 本機快速開始（RTX 3060 12GB）
+## 復現與執行方式（供驗證或自行接續實驗）
 
 ### 1. 建立虛擬環境並安裝套件
 
-建議先依本機 CUDA 版本安裝對應的 PyTorch（例如 CUDA 12.4）：
+建議依本機 CUDA 版本安裝對應 PyTorch（例如 CUDA 12.4）：
 
 ```bash
 python -m venv .venv
@@ -54,42 +85,39 @@ pip install -r requirements.txt
 pip install -e .
 ```
 
-### 2. 先跑 Smoke Test（強烈建議，約數分鐘驗證全管線）
-
-先抓 512 筆樣本確認網格縮圖、分詞、UNet 訓練與預覽生圖都正常，再開始抓全量資料：
+### 2. Smoke Test（幾分鐘內驗證整條訓練／採樣管線）
 
 ```bash
 python scripts/prepare_data.py --config configs/smoke_test.toml --max-samples 512 --streaming
 python scripts/train.py --config configs/smoke_test.toml
 ```
 
-跑完可在 `checkpoints/smoke_unet_64/samples/` 看到預覽圖隨步數收斂的變化。
-
-### 3. 準備全量 64×64 資料集並開始正式訓練
+### 3. 全量資料前處理與訓練
 
 全量預處理後約佔硬碟 **3.85 GB**（308,765 筆）：
 
 ```bash
-# 若希望減少下載快取佔用空間可加 --streaming
+# 若想減少 Hugging Face 快取佔用可加上 --streaming
 python scripts/prepare_data.py --config configs/train_64_unet.toml
 
-# 開始訓練（輕量快速版 32.75M；Windows 建議 num_workers = 0，如本設定檔所示）
+# 本次實測使用的輕量版設定（num_workers = 0，避免 Windows 多進程卡頓）
 python scripts/train.py --config configs/train_64_fast.toml
 
-# 若改跑完整版（base_channels = 96），在 Windows 上建議先將 num_workers 改為 0
+# 若改跑完整版（base_channels = 96），在 Windows 建議先將 num_workers 改為 0
 python scripts/train.py --config configs/train_64_unet.toml
 
-# 若中途關閉電腦，之後接續訓練：
+# 斷點續訓
 python scripts/train.py --config configs/train_64_fast.toml --resume auto
 
-# （選用）Stage-2 邊緣銳化微調：從既有的 checkpoint 初始化權重並啟用時間門控 Edge L1 損失
+# Stage-2 邊緣微調（從既有權重初始化）
 python scripts/train.py --config configs/finetune_64_sharp.toml --init-from checkpoints/unet_64_fast/step_0080000.pt
 ```
 
-### 4. 文字生圖（CLI 或本機 WebUI）
+### 4. 推論測試（CLI 或 Gradio）
+
+推論時若使用自訓練權重，沿用資料集常見句型（`"... on <color> background, pixel art"`）並搭配 `--sampler heun` 相對較穩，但畫質仍受限於模型本身：
 
 ```bash
-# CLI 生圖（同時輸出原生 64x64 與 8x 放大圖；改用 --sampler heun 與較高步數通常邊緣更穩）
 python scripts/generate.py \
   --checkpoint checkpoints/unet_64_fast/ema_weights.safetensors \
   --prompt "a purple wizard on dark background, pixel art" \
@@ -98,26 +126,15 @@ python scripts/generate.py \
   --sampler heun \
   --seed 42
 
-# 套用 PICO-8 16 色或 ENDESGA-32 調色盤量化
+# 選用調色盤量化（例如 ENDESGA-32 或 PICO-8）
 python scripts/generate.py \
   --checkpoint checkpoints/unet_64_fast/ema_weights.safetensors \
   --prompt "a cute orange cat on dark background, pixel art" \
   --palette-preset endesga32
 
-# 啟動本機 Gradio 互動預覽介面
+# 啟動本機 Gradio 介面
 python app.py --checkpoint checkpoints/unet_64_fast/ema_weights.safetensors
 ```
-
----
-
-## 實驗紀錄與已知限制（RTX 3060 12GB 實測心得）
-
-1. **提示詞格式對齊**：`Chan-Y/pixelart-308k` 訓練集中的描述詞普遍採用 `"<subject/action> on <color> background, pixel art"` 句型。從頭訓練的小模型對此格式有較強的條件依賴，推論時沿用該結構較容易分離主體與背景。
-2. **輕量版（`32.75M`）容量與訓練量上限**：在實際於 RTX 3060 12GB 跑完 `train_64_fast.toml`（`80,000` 步 × `batch_size = 32`，約 `8.3` 遍資料）加上 `finetune_64_sharp.toml`（`15,000` 步 × 等效 `64`，約 `3.1` 遍）後，模型能學到基礎色調與粗略輪廓，但面對多物件、動作複雜的 `64×64` 場景仍會出現模糊與語意對齊不足的問題。
-3. **後續可延伸方向（V2 建議）**：
-   - 使用完整版 `train_64_unet.toml`（`base_channels = 96, num_heads = 8`）或全圖層注意力架構（如 DiT），並將訓練量拉高至 `20+` 遍以上。
-   - 若目標為硬邊遊戲道具圖示，改用單一物件且原圖即為低解析度的 Sprite 資料集（如 `32×32` 遊戲圖示），在相同消費級 GPU 預算下更容易獲得清晰銳利的線條與準確物件結構。
-   - 若僅需高畫質像素風格成圖而不要求從零訓練，建議於本機使用預訓練擴散大模型搭配 Pixel Art LoRA。
 
 ---
 
